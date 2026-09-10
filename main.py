@@ -11,6 +11,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
 from esd import SofascoreClient
+from endpoint_explorer import explore_event
 
 
 APP_NAME = "Pulse90 Data API"
@@ -117,3 +118,14 @@ def events(event_id: int) -> Any:
 @app.get("/api/matches/{event_id}/shots", dependencies=[Depends(require_api_key)])
 def shots(event_id: int) -> Any:
     return detail_endpoint("shots", "get_match_shots", event_id)
+
+
+@app.get("/api/explorer/{event_id}", dependencies=[Depends(require_api_key)])
+def explorer(event_id: int, include_payloads: bool = Query(default=True)) -> Any:
+    if event_id <= 0:
+        raise HTTPException(status_code=400, detail="event_id must be positive")
+    return cached(
+        f"explorer:{event_id}:{include_payloads}",
+        lambda: source_call(lambda: explore_event(event_id, include_payloads)),
+        ttl=300,
+    )
