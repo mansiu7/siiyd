@@ -10,7 +10,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-import requests
+import json
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 
 BASE = "https://www.sofascore.com/api/v1"
@@ -56,22 +58,35 @@ def _request(path: str) -> dict[str, Any]:
     url = f"{BASE}/{path}"
     started = datetime.now(timezone.utc)
     try:
-        response = requests.get(url, timeout=TIMEOUT, headers={"User-Agent": "Pulse90 Endpoint Explorer/1.0"})
-        size = len(response.content)
+        request = Request(url, headers={"User-Agent": "Pulse90 Endpoint Explorer/1.0"})
+        with urlopen(request, timeout=TIMEOUT) as response:
+            body = response.read()
+            status = response.status
+        size = len(body)
         try:
-            payload = response.json()
-        except ValueError:
-            payload = {"_raw": response.text[:2000]}
+            payload = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            payload = {"_raw": body[:2000].decode("utf-8", errors="replace")}
         return {
             "url": url,
-            "http_status": response.status_code,
+            "http_status": status,
             "size_bytes": size,
             "keys": sorted(set(_walk_keys(payload)))[:2000],
-            "response": payload if response.ok else None,
-            "error": None if response.ok else "route unavailable for this match",
+            "response": payload if status == 200 else None,
+            "error": None if status == 200 else "route unavailable for this match",
             "tested_at": started.isoformat(),
         }
-    except requests.RequestException as exc:
+    except HTTPError as exc:
+        return {
+            "url": url,
+            "http_status": exc.code,
+            "size_bytes": 0,
+            "keys": [],
+            "response": None,
+            "error": "route unavailable for this match",
+            "tested_at": started.isoformat(),
+        }
+    except (URLError, TimeoutError, OSError) as exc:
         return {
             "url": url,
             "http_status": None,
@@ -116,4 +131,3 @@ def print_report(report: dict[str, Any]) -> None:
         icon = "✅" if result["http_status"] == 200 else "❌"
         status = result["http_status"] or "ERR"
         print(f"{icon} /{name:<20} {status!s:<3} {result['size_bytes']} bytes")
-
