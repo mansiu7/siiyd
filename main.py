@@ -1,18 +1,19 @@
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import threading
 import time
 from dataclasses import asdict, is_dataclass
 from typing import Any, Callable
+from urllib.request import Request, urlopen
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
 from esd import SofascoreClient
 from endpoint_explorer import explore_event
-
 
 APP_NAME = "Pulse90 Data API"
 API_KEY = os.getenv("PULSE90_API_KEY", "")
@@ -68,8 +69,20 @@ def cached(key: str, loader: Callable[[], Any], ttl: int = 20) -> Any:
 def source_call(loader: Callable[[], Any]) -> Any:
     try:
         return loader()
-    except Exception as exc:  # Keep upstream failures as clean API errors.
+    except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Football source unavailable: {exc}") from exc
+
+
+def sofascore_live_fallback() -> list[dict[str, Any]]:
+    """Small provider fallback when EasySoccerData is temporarily unavailable."""
+    request = Request(
+        "https://www.sofascore.com/api/v1/sport/football/events/live",
+        headers={"Accept": "application/json", "User-Agent": "Pulse90/1.0"},
+    )
+    with urlopen(request, timeout=12) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    events = payload.get("events", []) if isinstance(payload, dict) else []
+    return events if isinstance(events, list) else []
 
 
 @app.get("/health")
@@ -79,7 +92,12 @@ def health() -> dict[str, str]:
 
 @app.get("/api/live", dependencies=[Depends(require_api_key)])
 def live() -> Any:
-    return cached("live", lambda: source_call(lambda: client.get_events(live=True)), ttl=15)
+    def load_live() -> Any:
+        try:
+            return client.get_events(live=True)
+        except Exception:
+            return sofascore_live_fallback()
+    return cached("live", lambda: source_call(load_live), ttl=15)
 
 
 @app.get("/api/matches", dependencies=[Depends(require_api_key)])
